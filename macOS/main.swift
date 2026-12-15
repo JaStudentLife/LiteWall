@@ -42,7 +42,7 @@ final class LiteWall: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer.tolerance = 0.5
         if pending == nil && current == nil {
             if let path = recent.first { select(URL(fileURLWithPath: path)) }
-            else { choose() }
+            else { DispatchQueue.main.async { self.choose() } }
         }
     }
 
@@ -50,11 +50,31 @@ final class LiteWall: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let url = urls.first { select(url) }
     }
 
+    private var picker: NSOpenPanel?
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        choose()
+        return false
+    }
+
     @objc func choose() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.movie]
         NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .OK, let url = panel.url { select(url) }
+        if let picker {
+            picker.makeKeyAndOrderFront(nil)
+            return
+        }
+        let panel = NSOpenPanel()
+        picker = panel
+        panel.title = "LiteWall"
+        panel.message = "Choose a video wallpaper. Use the play icon in the menu bar for controls."
+        panel.prompt = "Set Wallpaper"
+        panel.allowedContentTypes = [.movie]
+        panel.collectionBehavior.insert(.moveToActiveSpace)
+        panel.begin { [weak self] response in
+            self?.picker = nil
+            if response == .OK, let url = panel.url { self?.select(url) }
+        }
+        panel.makeKeyAndOrderFront(nil)
     }
 
     func alert(_ message: String) {
