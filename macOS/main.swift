@@ -101,6 +101,7 @@ final class LiteWall: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 position = .zero
                 unload()
                 layout()
+                loadItem(url)
                 update()
             } catch {
                 if !Task.isCancelled { alert("Cannot open \(url.lastPathComponent). \(error.localizedDescription)") }
@@ -114,18 +115,22 @@ final class LiteWall: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard current != nil else { return }
         for screen in NSScreen.screens {
             let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
-            window.level = .init(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
+            window.level = .init(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 2)
             window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
             window.ignoresMouseEvents = true
             window.hasShadow = false
             window.isOpaque = false
             window.backgroundColor = .clear
             let layer = AVPlayerLayer(player: player)
-            layer.videoGravity = modes[mode]
-            window.contentView?.layer = layer
-            window.contentView?.wantsLayer = true
-            windows.append(window)
+            layer.videoGravity = modes[max(0, min(mode, modes.count - 1))]
+            let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+            view.wantsLayer = true
+            layer.frame = view.bounds
+            layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
             layer.backgroundColor = player.currentItem == nil ? nil : NSColor.black.cgColor
+            view.layer?.addSublayer(layer)
+            window.contentView = view
+            windows.append(window)
             window.orderFrontRegardless()
         }
     }
@@ -148,7 +153,30 @@ final class LiteWall: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func loop(_ event: Notification) {
         guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
-        player.seek(to: .zero)
+        player.seek(to: .zero) { [weak self] finished in
+            guard finished, let self, self.reason.isEmpty else { return }
+            self.player.play()
+        }
+    }
+
+    func playerLayer(in window: NSWindow) -> AVPlayerLayer? {
+        window.contentView?.layer?.sublayers?.first(where: { $0 is AVPlayerLayer }) as? AVPlayerLayer
+    }
+
+    func loadItem(_ url: URL) {
+        let item = AVPlayerItem(url: url)
+        player.replaceCurrentItem(with: item)
+        observation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            DispatchQueue.main.async {
+                guard let self, item === self.player.currentItem else { return }
+                self.current = nil
+                self.unload()
+                self.alert(item.error?.localizedDescription ?? "Playback failed.")
+            }
+        }
+        player.seek(to: position)
+        windows.forEach { playerLayer(in: $0)?.backgroundColor = NSColor.black.cgColor }
     }
 
     func unload() {
@@ -178,7 +206,7 @@ final class LiteWall: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if time.isNumeric { self.position = time }
                     self.observation = nil
                     self.player.replaceCurrentItem(with: nil)
-                    self.windows.forEach { $0.contentView?.layer?.backgroundColor = nil }
+                    self.windows.forEach { self.playerLayer(in: $0)?.backgroundColor = nil }
                 }
             }
             return
@@ -186,19 +214,7 @@ final class LiteWall: NSObject, NSApplicationDelegate, NSMenuDelegate {
         idle?.invalidate()
         idle = nil
         if player.currentItem == nil {
-            let item = AVPlayerItem(url: url)
-            player.replaceCurrentItem(with: item)
-            observation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
-                guard item.status == .failed else { return }
-                DispatchQueue.main.async {
-                    guard let self, item === self.player.currentItem else { return }
-                    self.current = nil
-                    self.unload()
-                    self.alert(item.error?.localizedDescription ?? "Playback failed.")
-                }
-            }
-            player.seek(to: position)
-            windows.forEach { $0.contentView?.layer?.backgroundColor = NSColor.black.cgColor }
+            loadItem(url)
         }
         if player.rate == 0 { player.play() }
     }
@@ -243,7 +259,7 @@ final class LiteWall: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func resize(_ item: NSMenuItem) {
         defaults.set(item.tag, forKey: "mode")
         for window in windows {
-            (window.contentView?.layer as? AVPlayerLayer)?.videoGravity = modes[item.tag]
+            playerLayer(in: window)?.videoGravity = modes[item.tag]
         }
     }
 
